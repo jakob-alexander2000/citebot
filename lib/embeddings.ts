@@ -1,7 +1,7 @@
 import { GoogleGenerativeAI, TaskType } from "@google/generative-ai";
 
 const DEFAULT_EMBEDDING_MODEL = "gemini-embedding-001";
-const DEFAULT_CHAT_MODEL = "gemini-2.5-flash";
+const DEFAULT_CHAT_MODEL = "gemini-3.6-flash";
 
 export const EMBEDDING_MODEL =
   process.env.GEMINI_EMBEDDING_MODEL?.trim() || DEFAULT_EMBEDDING_MODEL;
