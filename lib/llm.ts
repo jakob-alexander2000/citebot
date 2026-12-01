@@ -62,7 +62,7 @@ export function isGeminiModelNotFound(err: unknown): boolean {
 }
 
 function getOpenAiModel(): string {
-  return process.env.OPENAI_MODEL?.trim() || "gpt-4o-mini";
+  return process.env.OPENAI_MODEL?.trim() || "gpt-6-luna";
 }
 
 function withDeadline<T>(work: Promise<T>, ms: number, label: string): Promise<T> {
@@ -91,10 +91,9 @@ async function generateGemini(
   const client = getGemini();
   const model = client.getGenerativeModel({
     model: getChatModel(),
-    generationConfig: {
-      temperature: options.temperature ?? 0.2,
-      ...(options.json ? { responseMimeType: "application/json" } : {}),
-    },
+    ...(options.json
+      ? { generationConfig: { responseMimeType: "application/json" } }
+      : {}),
   });
   const result = await withDeadline(
     model.generateContent(options.prompt),
@@ -125,6 +124,7 @@ async function generateOpenAi(
       body: JSON.stringify({
         model: getOpenAiModel(),
         messages: [{ role: "user", content: options.prompt }],
+        reasoning_effort: "none",
         temperature: options.temperature ?? 0.2,
         ...(options.json ? { response_format: { type: "json_object" } } : {}),
       }),
