@@ -32,7 +32,16 @@ function errorMessage(err: unknown): string {
 
 /** Classify Gemini / Google API errors that merit retry or OpenAI fallback. */
 export function isRetryableGeminiError(err: unknown): boolean {
-  return isTransientGeminiError(err) || isGeminiModelNotFound(err);
+  return (
+    isTransientGeminiError(err) ||
+    isGeminiModelNotFound(err) ||
+    isGeminiTimeout(err)
+  );
+}
+
+/** Our own 20 s deadline fired (see withDeadline). Retrying would just burn another 20 s. */
+export function isGeminiTimeout(err: unknown): boolean {
+  return errorMessage(err).toLowerCase().includes("gemini timed out after");
 }
 
 export function isTransientGeminiError(err: unknown): boolean {
@@ -151,41 +160,42 @@ async function generateOpenAi(
   return text;
 }
 
+/** Waits before Gemini attempts 2 and 3; 503 "high demand" spikes are short-lived. */
+export const GEMINI_RETRY_DELAYS_MS: readonly number[] = [600, 1500];
+
+export type GenerateWithFallbackDeps = {
+  gemini?: (options: GenerateWithFallbackOptions) => Promise<string>;
+  openai?: (options: GenerateWithFallbackOptions) => Promise<string>;
+  sleep?: (ms: number) => Promise<void>;
+};
+
 /**
- * Gemini first (with one retry on transient errors), then OpenAI when configured.
+ * Gemini first (up to three tries with a short wait on transient 503/429),
+ * then OpenAI when configured. A Gemini timeout skips straight to OpenAI,
+ * because another try would burn another full deadline.
  * Non-retryable Gemini errors (bad request, auth) are not masked by fallback.
  */
 export async function generateWithFallback(
   options: GenerateWithFallbackOptions,
+  deps: GenerateWithFallbackDeps = {},
 ): Promise<GenerateWithFallbackResult> {
   const attempts: string[] = [];
+  const gemini = deps.gemini ?? generateGemini;
+  const openai = deps.openai ?? generateOpenAi;
+  const sleep =
+    deps.sleep ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)));
 
-  const runGemini = async (): Promise<string> => {
+  for (let attempt = 0; attempt <= GEMINI_RETRY_DELAYS_MS.length; attempt += 1) {
     try {
-      return await generateGemini(options);
+      const text = await gemini(options);
+      return { text, provider: "gemini", viaFallback: false };
     } catch (err) {
       attempts.push(`gemini: ${errorMessage(err)}`);
-      throw err;
-    }
-  };
-
-  try {
-    const text = await runGemini();
-    return { text, provider: "gemini", viaFallback: false };
-  } catch (firstErr) {
-    if (!isRetryableGeminiError(firstErr)) {
-      throw firstErr;
-    }
-
-    if (isTransientGeminiError(firstErr)) {
-      try {
-        const text = await runGemini();
-        return { text, provider: "gemini", viaFallback: false };
-      } catch (retryErr) {
-        if (!isRetryableGeminiError(retryErr)) {
-          throw retryErr;
-        }
-      }
+      if (!isRetryableGeminiError(err)) throw err;
+      if (!isTransientGeminiError(err)) break;
+      const delay = GEMINI_RETRY_DELAYS_MS[attempt];
+      if (delay === undefined) break;
+      await sleep(delay);
     }
   }
 
@@ -200,7 +210,7 @@ export async function generateWithFallback(
   }
 
   try {
-    const text = await generateOpenAi(options);
+    const text = await openai(options);
     return { text, provider: "openai", viaFallback: true };
   } catch (err) {
     attempts.push(`openai: ${errorMessage(err)}`);
